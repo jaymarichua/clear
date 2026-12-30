@@ -15,4 +15,6 @@ venv/
 out/
 *.html
 !src/clear/**
+src/clear/**/__pycache__/
+src/clear/**/*.py[cod]
 .python-version

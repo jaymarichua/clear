@@ -6,10 +6,14 @@ from hypothesis import strategies as st
 
 from clear.fixtures import (
     default_beneficiaries,
+    default_holdco_group,
+    default_holdco_policy,
     default_policy,
     default_quotes,
     proposal,
+    sweep,
 )
+from clear.holdco import apply_sweep, group_cash_by_currency, verify_sweep
 from clear.schemas import PaymentMethod, Verdict, WalletLedger
 from clear.verifier import apply_receipt, verify_transfer
 
@@ -79,3 +83,34 @@ def test_fx_minor_units_no_float(cents: int) -> None:
         assert ledger.available("AUD") == Decimal("100000.00") - (
             sell + Decimal("0.50")
         )
+
+
+@given(cents=st.integers(min_value=1, max_value=20_000))
+@settings(max_examples=30, deadline=None)
+def test_holdco_same_currency_conservation(cents: int) -> None:
+    amount = (Decimal(cents) / Decimal(100)).quantize(Decimal("0.01"))
+    group = default_holdco_group()
+    policy = default_holdco_policy()
+    quotes = default_quotes()
+    opening = group_cash_by_currency(group)
+    item = sweep(
+        f"hs_{cents}",
+        amount=amount,
+        source_entity_id="opco_au",
+        dest_entity_id="holdco",
+    )
+    receipt = verify_sweep(item, group, policy, quotes, NOW)
+    if receipt.verdict is Verdict.ALLOW:
+        assert receipt.ledger_delta.conserved
+        assert receipt.ledger_delta.rounding_remainder_minor == 0
+        apply_sweep(group, item, receipt, policy, NOW)
+        closing = group_cash_by_currency(group)
+        assert closing["AUD"] == opening["AUD"]
+        source = group.entity("opco_au")
+        dest = group.entity("holdco")
+        assert source is not None and dest is not None
+        assert source.available("AUD") == Decimal("60000.00") - amount
+        assert dest.available("AUD") == Decimal("200000.00") + amount
+    else:
+        apply_sweep(group, item, receipt, policy, NOW)
+        assert group_cash_by_currency(group)["AUD"] == opening["AUD"]
