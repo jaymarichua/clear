@@ -2,8 +2,8 @@ from clear.bench import cases, run_benchmark
 from clear.demo import run_demo
 
 
-def test_benchmark_has_at_least_25_cases() -> None:
-    assert len(cases()) >= 25
+def test_benchmark_has_at_least_50_cases() -> None:
+    assert len(cases()) >= 50
 
 
 def test_benchmark_exact_verdicts() -> None:
@@ -12,7 +12,10 @@ def test_benchmark_exact_verdicts() -> None:
     assert mismatches == []
     assert report.catch_rate == 1.0
     assert report.false_allows == 0
-    assert report.cases >= 25
+    assert report.cases >= 50
+    kinds = {case.kind for case in cases()}
+    assert "transfer" in kinds
+    assert "sweep" in kinds
 
 
 def test_demo_session_mixes_verdicts() -> None:

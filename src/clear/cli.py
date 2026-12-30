@@ -1,4 +1,4 @@
-"""Command-line interface: clear bench, clear demo."""
+"""Command-line interface: clear bench, clear demo, clear serve."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from clear.bench import format_report, run_benchmark
 from clear.demo import run_demo
 from clear.report import write_reports
+from clear.server import serve
 
 
 def _screenshot(html_path: Path, png_path: Path) -> bool:
@@ -65,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
         help="PNG path for a headless screenshot of the HTML report",
     )
 
+    serve_parser = sub.add_parser(
+        "serve", help="Run the HTTP and MCP verification server"
+    )
+    serve_parser.add_argument("--host", default="127.0.0.1", help="Bind host")
+    serve_parser.add_argument(
+        "--port", type=int, default=8080, help="Bind port (default 8080)"
+    )
+
     args = parser.parse_args(argv)
     if args.command == "bench":
         report = run_benchmark(repeats=max(1, args.repeats))
@@ -94,6 +103,11 @@ def main(argv: list[str] | None = None) -> int:
             f"median {session.median_latency_us:.1f} us  "
             f"p99 {session.p99_latency_us:.1f} us\n"
         )
+        return 0
+    if args.command == "serve":
+        sys.stdout.write(f"clear serve http://{args.host}:{args.port}\n")
+        sys.stdout.flush()
+        serve(args.host, args.port)
         return 0
     return 2
 

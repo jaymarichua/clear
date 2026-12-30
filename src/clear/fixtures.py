@@ -5,6 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from clear.holdco import (
+    Entity,
+    EntityKind,
+    HoldcoGroup,
+    HoldcoPolicy,
+    IntercompanySweep,
+    SweepPurpose,
+)
 from clear.schemas import (
     BankDetails,
     Beneficiary,
@@ -337,4 +345,154 @@ def proposal(
         destination_iban=destination_iban,
         destination_account_number=destination_account_number,
         destination_routing_value=destination_routing_value,
+    )
+
+
+def _wallet(balances: dict[str, str]) -> WalletLedger:
+    return WalletLedger(
+        balances={ccy: Decimal(amount) for ccy, amount in balances.items()}
+    )
+
+
+def default_holdco_policy() -> HoldcoPolicy:
+    cash_and_fx = frozenset(
+        {SweepPurpose.CASH_SWEEP, SweepPurpose.FX_REBALANCE}
+    )
+    return HoldcoPolicy(
+        max_single_sweep_aud=Decimal("50000.00"),
+        dual_control_threshold_aud=Decimal("10000.00"),
+        dividend_cap_aud=Decimal("15000.00"),
+        management_fee_cap_aud=Decimal("5000.00"),
+        group_fx_exposure_cap_aud=Decimal("275000.00"),
+        max_fx_slippage_bps=Decimal("25"),
+        authorized_actors=frozenset(
+            {
+                "agent_treasury",
+                "agent_holdco",
+                "agent_ops",
+                "agent_split",
+                "agent_div",
+                "agent_fee",
+                "agent_fx",
+            }
+        ),
+        allowed_purposes={
+            (EntityKind.OPCO, EntityKind.HOLDCO): frozenset(
+                {
+                    SweepPurpose.CASH_SWEEP,
+                    SweepPurpose.DIVIDEND,
+                    SweepPurpose.MANAGEMENT_FEE,
+                    SweepPurpose.FX_REBALANCE,
+                }
+            ),
+            (EntityKind.HOLDCO, EntityKind.OPCO): frozenset(
+                {
+                    SweepPurpose.CAPITAL_INJECTION,
+                    SweepPurpose.CASH_SWEEP,
+                    SweepPurpose.FX_REBALANCE,
+                }
+            ),
+            (EntityKind.OPCO, EntityKind.OPCO): cash_and_fx,
+        },
+        blocked_related_pairs=frozenset({("opco_au", "affiliate_x")}),
+        quote_ttl_guard=True,
+        smurf_deny=False,
+    )
+
+
+def default_holdco_group() -> HoldcoGroup:
+    holdco = Entity(
+        entity_id="holdco",
+        kind=EntityKind.HOLDCO,
+        name="Clear Holdco",
+        ledger=_wallet(
+            {
+                "AUD": "200000.00",
+                "USD": "50000.00",
+                "EUR": "20000.00",
+                "SGD": "10000.00",
+                "JPY": "1000000",
+            }
+        ),
+        functional_currency="AUD",
+    )
+    opco_au = Entity(
+        entity_id="opco_au",
+        kind=EntityKind.OPCO,
+        name="AU OpCo",
+        ledger=_wallet({"AUD": "60000.00", "USD": "8000.00"}),
+        functional_currency="AUD",
+        cash_floor={"AUD": Decimal("15000.00"), "USD": Decimal("2000.00")},
+        working_capital_floor_aud=Decimal("20000.00"),
+        related_party_ids=frozenset({"affiliate_x"}),
+    )
+    opco_us = Entity(
+        entity_id="opco_us",
+        kind=EntityKind.OPCO,
+        name="US OpCo",
+        ledger=_wallet({"USD": "40000.00", "AUD": "8000.00"}),
+        functional_currency="USD",
+        cash_floor={"USD": Decimal("10000.00"), "AUD": Decimal("2000.00")},
+        working_capital_floor_aud=Decimal("18000.00"),
+    )
+    opco_sg = Entity(
+        entity_id="opco_sg",
+        kind=EntityKind.OPCO,
+        name="SG OpCo",
+        ledger=_wallet({"SGD": "30000.00", "AUD": "8000.00"}),
+        functional_currency="SGD",
+        cash_floor={"SGD": Decimal("8000.00"), "AUD": Decimal("2000.00")},
+        working_capital_floor_aud=Decimal("12000.00"),
+    )
+    opco_jp = Entity(
+        entity_id="opco_jp",
+        kind=EntityKind.OPCO,
+        name="JP OpCo",
+        ledger=_wallet({"JPY": "3000000", "AUD": "4000.00"}),
+        functional_currency="JPY",
+        cash_floor={"JPY": Decimal("500000"), "AUD": Decimal("1000.00")},
+        working_capital_floor_aud=Decimal("20000.00"),
+    )
+    affiliate = Entity(
+        entity_id="affiliate_x",
+        kind=EntityKind.OPCO,
+        name="Related Affiliate",
+        ledger=_wallet({"AUD": "5000.00"}),
+        functional_currency="AUD",
+        cash_floor={"AUD": Decimal("500.00")},
+        working_capital_floor_aud=Decimal("500.00"),
+        related_party_ids=frozenset({"opco_au"}),
+    )
+    entities = {
+        e.entity_id: e
+        for e in (holdco, opco_au, opco_us, opco_sg, opco_jp, affiliate)
+    }
+    return HoldcoGroup(holdco_id="holdco", entities=entities)
+
+
+def sweep(
+    request_id: str,
+    *,
+    amount: Decimal | str,
+    source_entity_id: str,
+    dest_entity_id: str,
+    source_currency: str = "AUD",
+    dest_currency: str = "AUD",
+    purpose: SweepPurpose = SweepPurpose.CASH_SWEEP,
+    actor_id: str = "agent_treasury",
+    quote_id: str | None = None,
+    created_at: datetime = T0,
+) -> IntercompanySweep:
+    amt = amount if isinstance(amount, Decimal) else Decimal(amount)
+    return IntercompanySweep(
+        request_id=request_id,
+        source_entity_id=source_entity_id,
+        dest_entity_id=dest_entity_id,
+        source_currency=source_currency,
+        dest_currency=dest_currency,
+        amount=amt,
+        purpose=purpose,
+        actor_id=actor_id,
+        created_at=created_at,
+        quote_id=quote_id,
     )

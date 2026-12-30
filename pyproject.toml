@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "clear"
-version = "0.1.0"
-description = "Deterministic verifier for agentic payments, FX, and treasury workflows"
+version = "0.2.0"
+description = "Deterministic verifier for agentic payments, FX, and multi-entity treasury"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 authors = [{ name = "clear contributors" }]
-keywords = ["payments", "fx", "treasury", "verifier", "idempotency"]
+keywords = ["payments", "fx", "treasury", "verifier", "idempotency", "holdco", "mcp"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",

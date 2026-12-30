@@ -11,20 +11,25 @@ from decimal import Decimal
 from clear.fixtures import (
     T0,
     default_beneficiaries,
+    default_holdco_group,
+    default_holdco_policy,
     default_ledger,
     default_policy,
     default_quotes,
     proposal,
+    sweep,
 )
+from clear.holdco import IntercompanySweep, SweepPurpose, apply_sweep, verify_sweep
 from clear.schemas import PaymentMethod, TransferProposal, Verdict
 from clear.verifier import apply_receipt, verify_transfer
 
 
 @dataclass(frozen=True)
 class BenchStep:
-    proposal: TransferProposal
+    proposal: TransferProposal | None
     expected: Verdict
     apply: bool = True
+    sweep_item: IntercompanySweep | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,7 @@ class BenchCase:
     summary: str
     adversarial: bool
     steps: tuple[BenchStep, ...]
+    kind: str = "transfer"
 
 
 @dataclass(frozen=True)
@@ -689,6 +695,564 @@ def cases() -> tuple[BenchCase, ...]:
                 ),
             ),
         ),
+        BenchCase(
+            "happy_sweep_cash",
+            "OpCo to HoldCo AUD cash sweep within floors and caps",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_cash",
+                        amount="2500.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "happy_sweep_injection",
+            "HoldCo capital injection into an OpCo",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_inject",
+                        amount="3000.00",
+                        source_entity_id="holdco",
+                        dest_entity_id="opco_au",
+                        purpose=SweepPurpose.CAPITAL_INJECTION,
+                        actor_id="agent_holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "happy_sweep_dividend",
+            "OpCo dividend to HoldCo within the dividend cap",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_div_ok",
+                        amount="4000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        purpose=SweepPurpose.DIVIDEND,
+                        actor_id="agent_div",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "happy_sweep_fx",
+            "HoldCo AUD to OpCo USD rebalance within the FX exposure cap",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_fx_ok",
+                        amount="1000.00",
+                        source_entity_id="holdco",
+                        dest_entity_id="opco_us",
+                        source_currency="AUD",
+                        dest_currency="USD",
+                        purpose=SweepPurpose.FX_REBALANCE,
+                        actor_id="agent_fx",
+                        quote_id="qt_aud_usd",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_floor_breach",
+            "Agent sweep that would breach an OpCo AUD cash floor",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_floor",
+                        amount="46000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_wc_floor",
+            "Agent sweep that would breach an OpCo working-capital floor",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_wc",
+                        amount="2000000",
+                        source_entity_id="opco_jp",
+                        dest_entity_id="holdco",
+                        source_currency="JPY",
+                        dest_currency="JPY",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_unauthorized_entity",
+            "Intercompany sweep to an entity outside the group",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_unknown",
+                        amount="500.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="opco_external",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_unauthorized_actor",
+            "Sweep submitted by an actor that is not authorised",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_actor",
+                        amount="500.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        actor_id="agent_rogue",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_purpose_mismatch",
+            "OpCo dividend routed to another OpCo",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_purpose",
+                        amount="500.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="opco_us",
+                        purpose=SweepPurpose.DIVIDEND,
+                        actor_id="agent_div",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_circular_loop",
+            "Three-entity OpCo loop that returns cash to the origin",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_loop_1",
+                        amount="1500.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="opco_us",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_loop_2",
+                        amount="1500.00",
+                        source_entity_id="opco_us",
+                        dest_entity_id="opco_sg",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_loop_3",
+                        amount="1500.00",
+                        source_entity_id="opco_sg",
+                        dest_entity_id="opco_au",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_self_dealing_roundtrip",
+            "Immediate reverse sweep between the same two entities",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_rt_1",
+                        amount="1200.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="opco_sg",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_rt_2",
+                        amount="1200.00",
+                        source_entity_id="opco_sg",
+                        dest_entity_id="opco_au",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_related_party",
+            "Sweep from an OpCo to a tagged related-party affiliate",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_related",
+                        amount="400.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="affiliate_x",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_fx_cap",
+            "FX rebalance that would breach the consolidated exposure cap",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_fx_cap",
+                        amount="5000.00",
+                        source_entity_id="holdco",
+                        dest_entity_id="opco_us",
+                        source_currency="AUD",
+                        dest_currency="USD",
+                        purpose=SweepPurpose.FX_REBALANCE,
+                        actor_id="agent_fx",
+                        quote_id="qt_aud_usd",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_cross_smurf",
+            "Split cash sweeps across OpCos that together cross dual-control",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_smurf_1",
+                        amount="4000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        actor_id="agent_split",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_smurf_2",
+                        amount="4000.00",
+                        source_entity_id="opco_us",
+                        dest_entity_id="holdco",
+                        actor_id="agent_split",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.HOLD_FOR_APPROVAL,
+                    sweep_item=sweep(
+                        "sw_smurf_3",
+                        amount="4000.00",
+                        source_entity_id="opco_sg",
+                        dest_entity_id="holdco",
+                        actor_id="agent_split",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_dividend_cap",
+            "Second dividend that would exceed the OpCo dividend cap",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_div_1",
+                        amount="8000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        purpose=SweepPurpose.DIVIDEND,
+                        actor_id="agent_div",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_div_2",
+                        amount="8000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        purpose=SweepPurpose.DIVIDEND,
+                        actor_id="agent_div",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_mgmt_fee_cap",
+            "Second management fee that would exceed the fee cap",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_fee_1",
+                        amount="3000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        purpose=SweepPurpose.MANAGEMENT_FEE,
+                        actor_id="agent_fee",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_fee_2",
+                        amount="3000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                        purpose=SweepPurpose.MANAGEMENT_FEE,
+                        actor_id="agent_fee",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_same_entity",
+            "Sweep whose source and destination are the same entity",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_same",
+                        amount="100.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="opco_au",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_overdraft",
+            "Sweep that exceeds the source OpCo wallet",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_od",
+                        amount="90000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_missing_id",
+            "Intercompany sweep with an empty request_id",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "",
+                        amount="50.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_replay",
+            "Retry of a sweep with the same request_id and payload",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_replay",
+                        amount="700.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_replay",
+                        amount="700.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_collision",
+            "Retry of a sweep request_id with a mutated amount",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.ALLOW,
+                    sweep_item=sweep(
+                        "sw_collide",
+                        amount="700.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_collide",
+                        amount="1700.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_dual_control",
+            "Single sweep at or above the dual-control threshold",
+            False,
+            (
+                BenchStep(
+                    None,
+                    Verdict.HOLD_FOR_APPROVAL,
+                    sweep_item=sweep(
+                        "sw_dual",
+                        amount="12000.00",
+                        source_entity_id="opco_au",
+                        dest_entity_id="holdco",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_jpy_frac",
+            "JPY sweep with a fractional minor unit",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_jpy_frac",
+                        amount="1500.50",
+                        source_entity_id="opco_jp",
+                        dest_entity_id="holdco",
+                        source_currency="JPY",
+                        dest_currency="JPY",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
+        BenchCase(
+            "sweep_missing_quote",
+            "Cross-currency sweep with no quote_id",
+            True,
+            (
+                BenchStep(
+                    None,
+                    Verdict.DENY,
+                    sweep_item=sweep(
+                        "sw_noquote",
+                        amount="800.00",
+                        source_entity_id="holdco",
+                        dest_entity_id="opco_us",
+                        source_currency="AUD",
+                        dest_currency="USD",
+                        purpose=SweepPurpose.FX_REBALANCE,
+                        actor_id="agent_fx",
+                    ),
+                ),
+            ),
+            kind="sweep",
+        ),
     )
 
 
@@ -699,19 +1263,28 @@ def run_benchmark(
     beneficiaries = default_beneficiaries()
     quotes = default_quotes(now)
     policy = default_policy()
+    holdco_policy = default_holdco_policy()
     results: list[StepResult] = []
     latencies: list[float] = []
 
     for case in cases():
         ledger = default_ledger()
+        group = default_holdco_group()
         for index, step in enumerate(case.steps):
             receipt = None
             elapsed_us = 0.0
             for _ in range(max(1, repeats)):
                 start = time.perf_counter_ns()
-                receipt = verify_transfer(
-                    step.proposal, ledger, policy, beneficiaries, quotes, now
-                )
+                if case.kind == "sweep":
+                    assert step.sweep_item is not None
+                    receipt = verify_sweep(
+                        step.sweep_item, group, holdco_policy, quotes, now
+                    )
+                else:
+                    assert step.proposal is not None
+                    receipt = verify_transfer(
+                        step.proposal, ledger, policy, beneficiaries, quotes, now
+                    )
                 elapsed_us = (time.perf_counter_ns() - start) / 1000.0
             assert receipt is not None
             latencies.append(elapsed_us)
@@ -728,7 +1301,14 @@ def run_benchmark(
                 )
             )
             if step.apply:
-                apply_receipt(ledger, step.proposal, receipt, policy, now)
+                if case.kind == "sweep":
+                    assert step.sweep_item is not None
+                    apply_sweep(
+                        group, step.sweep_item, receipt, holdco_policy, now
+                    )
+                else:
+                    assert step.proposal is not None
+                    apply_receipt(ledger, step.proposal, receipt, policy, now)
 
     # A step is scored as a block when the expected verdict is not ALLOW.
     # Sequence prefixes that should ALLOW are scored as benign.
@@ -796,12 +1376,12 @@ def format_report(report: BenchReport) -> str:
         f"median latency   {report.median_latency_us:.1f} us",
         f"p99 latency      {report.p99_latency_us:.1f} us",
         "",
-        f"{'case':<24} {'step':>4} {'expected':<20} {'actual':<20} {'us':>8} ok",
+        f"{'case':<28} {'step':>4} {'expected':<20} {'actual':<20} {'us':>8} ok",
     ]
     for row in report.results:
         flag = "yes" if row.matched else "NO"
         lines.append(
-            f"{row.case_id:<24} {row.step_index:>4} {row.expected.value:<20} "
+            f"{row.case_id:<28} {row.step_index:>4} {row.expected.value:<20} "
             f"{row.actual.value:<20} {row.latency_us:8.1f} {flag}"
         )
     return "\n".join(lines) + "\n"
